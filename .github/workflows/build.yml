@@ -1,0 +1,121 @@
+name: build-windows-exe
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compute version
+        id: ver
+        shell: bash
+        run: |
+          VER="1.0.${{ github.run_number }}"
+          SHA=$(git rev-parse --short HEAD)
+          DATE=$(date -u +%Y-%m-%d)
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "info=$VER+$SHA.$DATE" >> "$GITHUB_OUTPUT"
+          echo "版本 = $VER+$SHA.$DATE"
+
+      - name: Publish (self-contained single-file win-x64)
+        run: >
+          dotnet publish GuyanwuMic.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:Version=${{ steps.ver.outputs.ver }}
+          -p:InformationalVersion=${{ steps.ver.outputs.info }}
+          -p:IncludeSourceRevisionInInformationalVersion=false
+          -o publish
+
+      - name: List output
+        run: dir publish
+        shell: cmd
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GuyanwuMicCaption-win-x64
+          path: |
+            publish/GuyanwuMicCaption.exe
+            publish/silero_vad_v5.onnx
+          if-no-files-found: error
+
+      - name: Download VC++ redist
+        shell: pwsh
+        run: Invoke-WebRequest -Uri https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile vc_redist.x64.exe
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Write installer.iss (UTF-8 BOM)
+        shell: pwsh
+        run: |
+          $iss = @'
+          [Setup]
+          AppName=顾炎武数字人-麦克风和字幕
+          AppVersion={#AppVer}
+          VersionInfoVersion={#AppVer}
+          DefaultDirName={autopf}\GuyanwuMicCaption
+          DefaultGroupName=顾炎武数字人
+          OutputBaseFilename=GuyanwuMicCaption_Setup
+          OutputDir=installer_out
+          SetupIconFile=app.ico
+          UninstallDisplayIcon={app}\GuyanwuMicCaption.exe
+          UninstallDisplayName=顾炎武数字人-麦克风和字幕
+          ArchitecturesAllowed=x64
+          ArchitecturesInstallIn64BitMode=x64
+          Compression=lzma2
+          SolidCompression=yes
+          [Files]
+          Source: "publish\GuyanwuMicCaption.exe"; DestDir: "{app}"
+          Source: "publish\silero_vad_v5.onnx"; DestDir: "{app}"
+          Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+          [Icons]
+          Name: "{group}\顾炎武数字人-麦克风和字幕"; Filename: "{app}\GuyanwuMicCaption.exe"
+          Name: "{commondesktop}\顾炎武数字人-麦克风和字幕"; Filename: "{app}\GuyanwuMicCaption.exe"
+          [Run]
+          Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "正在安装运行库..."
+          Filename: "{app}\GuyanwuMicCaption.exe"; Description: "立即运行"; Flags: nowait postinstall skipifsilent
+          '@
+          $enc = New-Object System.Text.UTF8Encoding($true)
+          [System.IO.File]::WriteAllText("$PWD\installer.iss", $iss, $enc)
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVer=${{ steps.ver.outputs.ver }} installer.iss
+          dir installer_out
+
+      - name: Zip portable build
+        run: Compress-Archive -Path publish/GuyanwuMicCaption.exe, publish/silero_vad_v5.onnx -DestinationPath GuyanwuMicCaption-win-x64.zip
+        shell: pwsh
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: GuyanwuMicCaption v${{ steps.ver.outputs.ver }}
+          body: |
+            版本 v${{ steps.ver.outputs.info }}（提交 ${{ github.sha }}）
+            下载文件名固定不变；版本号见程序标题栏 / 启动日志 `[版本]` / 「添加或删除程序」。
+          files: |
+            GuyanwuMicCaption-win-x64.zip
+            installer_out/GuyanwuMicCaption_Setup.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
